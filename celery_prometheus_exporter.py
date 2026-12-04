@@ -73,6 +73,13 @@ QUEUE_LENGTH = prometheus_client.Gauge(
     ['queue_name']
 )
 
+# Sent by TitanFile's SocketIOTask when a handler exceeds its soft time limit.
+# The type is outside the task- group, which this exporter maps to task states.
+SOFT_TIME_LIMIT_EVENT = 'tf-soft-time-limit'
+SOFT_TIME_LIMITS = prometheus_client.Counter(
+    'celery_task_soft_time_limit_total',
+    'Number of tasks that exceeded their soft time limit.', ['name'])
+
 
 class MonitorThread(threading.Thread):
     """
@@ -112,6 +119,8 @@ class MonitorThread(threading.Thread):
                 if state == celery.states.STARTED:
                     self._observe_latency(evt)
                 self._collect_tasks(evt, state)
+            elif evt['type'] == SOFT_TIME_LIMIT_EVENT:
+                self._count_soft_time_limit(evt)
 
     def _observe_latency(self, evt):
         try:
@@ -123,6 +132,16 @@ class MonitorThread(threading.Thread):
             if prev_evt.state == celery.states.RECEIVED:
                 LATENCY.observe(
                     evt['local_received'] - prev_evt.local_received)
+
+    def _count_soft_time_limit(self, evt):
+        name = evt.get('name')
+        if not name:
+            return
+        # Same label value get_event_name() derives from a class-based task's
+        # args, whose first element is the repr of the socket event name.
+        if name.split('.')[-1].endswith('Events') and evt.get('event'):
+            name = repr(evt['event'])
+        SOFT_TIME_LIMITS.labels(name=name).inc()
 
     def _collect_tasks(self, evt, state):
         if state in celery.states.READY_STATES:
